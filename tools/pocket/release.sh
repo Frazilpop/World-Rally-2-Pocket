@@ -22,7 +22,7 @@
 
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
-BITSTREAM_SHA256=223262ad3cfbdc9a2df905f7e513c2495a76794902b3009e79fc09c9b07157f2
+BITSTREAM_SHA256=3f9bbb56302b3874ba0f8d54b3e356412da732f286f87331a6db207124b63e7a
 DIST=pocket/dist
 OUT="$REPO/build/release"
 BIN="$OUT/bitstream.rbf_r"
