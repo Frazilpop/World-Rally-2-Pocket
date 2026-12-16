@@ -21,13 +21,24 @@
 // is held and reading waits for PRIME again; that is what happens under the
 // Pocket's menu, when board time stops (`paused`): the sound holds one
 // level, silent, and starts again cleanly after.
+//
+// LEVEL. The board's output is MAME's, sample for sample, and MAME plays this
+// game hot: its race runs at -10.9 dBFS RMS over 50 ms windows with sound
+// (MAME's -wavwrite of the race, 1,800 frames), the sum of the seven voices
+// at the clamp a thousand times in 30 s, where Great 1000 Miles Rally's race
+// runs at -18 to -20. Each sample is taken times GAIN_MUL / 2^GAIN_SHIFT on
+// its way in, 3/8 (-8.5 dB) by default: the race at -19.4 dBFS, level with
+// the other game. The board's own output, and every comparison of it with
+// MAME, stay as they were.
 
 `default_nettype none
 
 module pocket_audio #(
     parameter int unsigned PERIOD = 6144,   // 48 MHz / 7812.5 Hz
     parameter int unsigned PRIME  = 4,
-    parameter int unsigned DEPTH  = 16      // a power of two
+    parameter int unsigned DEPTH  = 16,     // a power of two
+    parameter int unsigned GAIN_MUL   = 3,  // the level: din x GAIN_MUL / 2^GAIN_SHIFT,
+    parameter int unsigned GAIN_SHIFT = 3   // GAIN_MUL < 2^GAIN_SHIFT
 )(
     input  wire               clk,          // 48 MHz
     input  wire               rst,
@@ -47,6 +58,10 @@ module pocket_audio #(
     reg               priming;
     wire [AW:0]       count = wp - rp;
 
+    // Below unity, so never past the rail: 32767 x 3 / 8 = 12287.
+    wire signed [18:0] scaled  = 19'(din) * 19'($signed({1'b0, GAIN_MUL[7:0]}));
+    wire signed [15:0] din_lvl = 16'(scaled >>> GAIN_SHIFT);
+
     always @(posedge clk) begin
         under <= 1'b0;
         over  <= 1'b0;
@@ -56,7 +71,7 @@ module pocket_audio #(
             if (sample) begin
                 if (count == DEPTH[AW:0]) over <= 1'b1;
                 else begin
-                    mem[wp[AW-1:0]] <= din;
+                    mem[wp[AW-1:0]] <= din_lvl;
                     wp <= wp + 1'b1;
                 end
             end

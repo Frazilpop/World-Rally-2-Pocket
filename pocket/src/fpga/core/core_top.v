@@ -1108,7 +1108,8 @@ pocket_video u_video (
 // ================================================================== audio
 //
 // The GAE1's second output (snd_r: MAME's left speaker, where the
-// one-monitor game plays everything) to both ears. The board makes a sample
+// one-monitor game plays everything) to both ears, at 3/8 of MAME's level
+// (pocket_audio, LEVEL: MAME plays this game hot). The board makes a sample
 // every 1,664 ticks of board time, which keeps 13 MHz on average but not
 // from moment to moment (it stands still for the sprite copy, then catches
 // up at 24 MHz), so pocket_audio smooths the samples out at exactly
