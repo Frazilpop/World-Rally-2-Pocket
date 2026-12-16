@@ -401,12 +401,22 @@ wire [31:0] cmd_bridge_rd_data;
 //                      reads it at boot, so a change resets the game.
 //   0xF100000C         write: reset the game (1 ms)
 //   0xF1000014 [0]     diagnostic overlay (pocket_diag), see DIAGNOSTICS
+//   0xF1000018 [0]     Underscan (Docked): a black frame, one dot each side
+//                      and one line at the top, for CRTs (pocket_video, which
+//                      takes it at the next frame); no reset. It acts only
+//                      with player 1 something other than the Pocket's own
+//                      controls (cont1_key[31:28] not 1), so in the Dock: APF
+//                      tells a core nothing of the Dock, and the Pocket's own
+//                      screen, which scales a 384 x 240 frame to 1600 x 1200,
+//                      would resample 386 x 241 again and blur it (as it did
+//                      Mille Miglia's 322 x 241, seen 15 Dec 2026)
 
 localparam [31:0] OPT_MENU = 32'h0000_0001;
 
 reg  [2:0]  game_74  = 3'd0;
 reg  [31:0] opt_74   = 32'd0;
 reg         diag_74  = 1'b0;
+reg         usc_74   = 1'b0;
 reg  [16:0] hrst_cnt = 17'd0;               //   1 ms at 74.25 MHz = 74,250
 wire        hrst_74  = (hrst_cnt != 17'd0);
 wire [31:0] opt_wr   = bridge_wr_data & OPT_MENU;
@@ -422,6 +432,7 @@ always @(posedge clk_74a) begin
         end
         32'hF100000C: hrst_cnt <= 17'd74250;
         32'hF1000014: diag_74  <= bridge_wr_data[0];
+        32'hF1000018: usc_74   <= bridge_wr_data[0];
         default: ;
         endcase
     end
@@ -432,6 +443,7 @@ always @(posedge clk_74a) begin
     32'hF0000000: bridge_rd_data <= {29'd0, game_74};
     32'hF1000000: bridge_rd_data <= opt_74;
     32'hF1000014: bridge_rd_data <= {31'd0, diag_74};
+    32'hF1000018: bridge_rd_data <= {31'd0, usc_74};
     32'hF8??????: bridge_rd_data <= cmd_bridge_rd_data;
     default:      bridge_rd_data <= 32'd0;
     endcase
@@ -601,14 +613,15 @@ core_bridge_cmd icb (
 );
 
 // ======================================================= settings -> 48 MHz
+wire        usc_dock_74 = usc_74 & (cont1_key[31:28] != 4'd1);   // docked only
 wire [2:0]  game;
 wire [15:0] dsw;
-wire        host_rst, diag_opt;
+wire        host_rst, diag_opt, underscan;
 
-pocket_sync_bus #(.W(21), .INIT({3'd0, 16'hDDFF, 2'b00})) s_cfg48 (
+pocket_sync_bus #(.W(22), .INIT({3'd0, 16'hDDFF, 3'b000})) s_cfg48 (
     .clk (clk_core),
-    .d   ({game_74, dsw_74, hrst_74, diag_74}),
-    .q   ({game,    dsw,    host_rst, diag_opt})
+    .d   ({game_74, dsw_74, hrst_74,  diag_74,  usc_dock_74}),
+    .q   ({game,    dsw,    host_rst, diag_opt, underscan})
 );
 
 wire board_rst = rst_por | ~reset_n_48 | host_rst;
@@ -1082,6 +1095,8 @@ pocket_video u_video (
     .r         (mr),
     .g         (mg),
     .b         (mb),
+    .underscan (underscan),
+    .ruler     (diag_opt),
     .clk_vid   (clk_vid),
     .video_rgb (video_rgb),
     .video_de  (video_de),
