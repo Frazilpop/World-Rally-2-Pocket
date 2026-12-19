@@ -1,0 +1,56 @@
+<misterromdescription>
+	<name>World Rally 2: Twin Racing (version 26-06, checksum 3EDB)</name>
+	<setname>wrally2b</setname>
+	<year>1995</year>
+	<manufacturer>Gaelco</manufacturer>
+	<mameversion>0289</mameversion>
+	<!-- wrally2b.rom, 0x1200000 bytes; the md5 is the finished file's -->
+	<rom index="0" zip="wrally2.zip" md5="a30ffe4fdf547b05debaf67e25002a94">
+		<interleave output="16">
+			<part name="wr2_64.ic64" crc="4cdf4e1e" map="01"/>
+			<part name="wr2_63.ic63" crc="94887c9f" map="10"/>
+		</interleave>
+		<part name="wrally2_ds5002fp_sram.bin" crc="4c532e9e"/>
+		<part repeat="0xf8000">00</part>
+		<interleave output="64">
+			<part name="wr2.16d" crc="ad26086b" map="00000001"/>
+			<part name="wr2.09d" crc="372d70c8" map="00000010"/>
+			<part name="wr2.01d" crc="753a138d" map="00000100"/>
+			<part name="wr2.20d" crc="4f7ade84" map="00001000"/>
+			<part name="wr2.21d" crc="899b0583" map="00010000"/>
+			<part repeat="0x80000" map="00100000">00</part>
+			<part repeat="0x80000" map="01000000">00</part>
+			<part repeat="0x80000" map="10000000">00</part>
+		</interleave>
+		<interleave output="64">
+			<part name="wr2.17d" crc="c1ec0745" map="00000001"/>
+			<part name="wr2.10d" crc="5db67eb3" map="00000010"/>
+			<part name="wr2.02d" crc="9c2a723c" map="00000100"/>
+			<part name="wr2.13d" crc="a4cd32f8" map="00001000"/>
+			<part name="wr2.14d" crc="6eb781d5" map="00010000"/>
+			<part repeat="0x80000" map="00100000">00</part>
+			<part repeat="0x80000" map="01000000">00</part>
+			<part repeat="0x80000" map="10000000">00</part>
+		</interleave>
+		<interleave output="64">
+			<part name="wr2.18d" crc="e3617814" map="00000001"/>
+			<part name="wr2.11d" crc="ae66b97c" map="00000010"/>
+			<part repeat="0x80000" map="00000100">00</part>
+			<part repeat="0x80000" map="00001000">00</part>
+			<part repeat="0x80000" map="00010000">00</part>
+			<part repeat="0x80000" map="00100000">00</part>
+			<part repeat="0x80000" map="01000000">00</part>
+			<part repeat="0x80000" map="10000000">00</part>
+		</interleave>
+		<interleave output="64">
+			<part name="wr2.19d" crc="2dae988c" map="00000001"/>
+			<part name="wr2.12d" crc="6dbdaa95" map="00000010"/>
+			<part repeat="0x80000" map="00000100">00</part>
+			<part repeat="0x80000" map="00001000">00</part>
+			<part repeat="0x80000" map="00010000">00</part>
+			<part repeat="0x80000" map="00100000">00</part>
+			<part repeat="0x80000" map="01000000">00</part>
+			<part repeat="0x80000" map="10000000">00</part>
+		</interleave>
+	</rom>
+</misterromdescription>

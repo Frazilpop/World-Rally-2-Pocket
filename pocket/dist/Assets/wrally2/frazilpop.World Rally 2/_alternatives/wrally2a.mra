@@ -1,0 +1,33 @@
+<misterromdescription>
+	<name>World Rally 2: Twin Racing (version 26-06, checksum 3EDB, mask ROM version)</name>
+	<setname>wrally2a</setname>
+	<year>1995</year>
+	<manufacturer>Gaelco</manufacturer>
+	<mameversion>0289</mameversion>
+	<!-- wrally2a.rom, 0x1200000 bytes; the md5 is the finished file's -->
+	<rom index="0" zip="wrally2.zip" md5="90d2fc48cb01856f87c3cb719cdc87b0">
+		<interleave output="16">
+			<part name="wr2_64.ic64" crc="4cdf4e1e" map="01"/>
+			<part name="wr2_63.ic63" crc="94887c9f" map="10"/>
+		</interleave>
+		<part name="wrally2_ds5002fp_sram_old.bin" crc="b0e25571"/>
+		<part repeat="0xf8000">00</part>
+		<interleave output="64">
+			<part name="wr2_ic69.ic69" crc="a174d196" offset="0x0" length="0x200000" map="00000021"/>
+			<part name="wr2_ic70.ic70" crc="8d1e43ba" map="00002100"/>
+			<part name="wr2_ic68.ic68" crc="4a75ffaa" map="00010000"/>
+			<part repeat="0x100000" map="00100000">00</part>
+			<part repeat="0x100000" map="01000000">00</part>
+			<part repeat="0x100000" map="10000000">00</part>
+		</interleave>
+		<interleave output="64">
+			<part name="wr2_ic69.ic69" crc="a174d196" offset="0x200000" length="0x200000" map="00000021"/>
+			<part repeat="0x100000" map="00000100">00</part>
+			<part repeat="0x100000" map="00001000">00</part>
+			<part repeat="0x100000" map="00010000">00</part>
+			<part repeat="0x100000" map="00100000">00</part>
+			<part repeat="0x100000" map="01000000">00</part>
+			<part repeat="0x100000" map="10000000">00</part>
+		</interleave>
+	</rom>
+</misterromdescription>
