@@ -9,6 +9,11 @@ module wrally2_inputs (
     input  wire [1:0]  start,
     input  wire        service,
     input  wire        test,
+    // save states: the gears are the game's; held while frozen, read and written
+    input  wire        ss_freeze,
+    output wire [1:0]  ss_q,
+    input  wire        ss_we,
+    input  wire [1:0]  ss_d,
 
     output wire [15:0] port_in0,
     output wire [15:0] port_in1,
@@ -21,9 +26,11 @@ module wrally2_inputs (
     reg gear1 = 1'b0, gear2 = 1'b0, b1p = 1'b0, b2p = 1'b0;
     always @(posedge clk) begin
         b1p <= ~joystick1[5]; b2p <= ~joystick2[5];
-        if (~joystick1[5] & ~b1p) gear1 <= ~gear1;
-        if (~joystick2[5] & ~b2p) gear2 <= ~gear2;
+        if (~joystick1[5] & ~b1p & ~ss_freeze) gear1 <= ~gear1;
+        if (~joystick2[5] & ~b2p & ~ss_freeze) gear2 <= ~gear2;
+        if (ss_we) {gear2, gear1} <= ss_d;
     end
+    assign ss_q = {gear2, gear1};
 
     wire [7:0] p1 = { start[0], 1'b0, gear1, joystick1[4],
                       joystick1[1], joystick1[0], joystick1[2], joystick1[3] };

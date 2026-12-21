@@ -119,7 +119,8 @@ set_false_path -from [get_ports {cram0_dq[*] cram1_dq[*] cram0_wait cram1_wait}]
 # jt8051 advances only on its cen, which is board time's tick (wrally2_board's
 # mcu_cen): never on two adjacent 48 MHz clocks, so every register inside it
 # has at least two clocks to settle, and so do the RAMs it reads and writes
-# on cen -- its internal RAM (u_iram, read and written on cen) and the
+# on cen -- its internal RAM (wrally2_mcu's iram, port A read and written on
+# cen; port B is the save state's, used only with the board frozen) and the
 # DS5002's one SRAM as program memory (wrally2_main's dsram, port B read on
 # cen into the PROM byte). These are jotego's own multicycles (jt8051
 # syn/timing.sdc) with this board's instance names, and with the usual hold
@@ -127,7 +128,7 @@ set_false_path -from [get_ports {cram0_dq[*] cram1_dq[*] cram0_wait cram1_wait}]
 # hold check stays at zero). The wrapper registers in wrally2_mcu (the PROM
 # address, the MOVX bus) run on every clock and stay single-cycle.
 set mcu      {*|u_main|u_mcu|u_core|*}
-set mcu_iram {*|u_main|u_mcu|u_iram|*}
+set mcu_iram {*|u_main|u_mcu|iram*}
 set mcu_prom {*|u_main|dsram*}
 foreach {from to} [list $mcu $mcu  $mcu $mcu_iram  $mcu_iram $mcu  $mcu_prom $mcu] {
     if {[get_collection_size [get_keepers -nowarn $from]] == 0 || [get_collection_size [get_keepers -nowarn $to]] == 0} {

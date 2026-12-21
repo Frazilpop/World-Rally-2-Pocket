@@ -15,7 +15,23 @@ module wrally2_mcu #(
     output wire        xdata_wr,
     output wire [15:0] xdata_addr,
     output wire [ 7:0] xdata_dout,
-    input  wire [ 7:0] xdata_din
+    input  wire [ 7:0] xdata_din,
+
+    // Save states (jt8051 only). The core's 359 flops on one chain, moved a
+    // place on each ss_sh while cen is held low; its internal RAM by a port
+    // of its own (ss_ir: the address, a write, the byte read a clock later),
+    // and the RAM's output register, which only cen loads, read in ir_q and
+    // written by ss_iq_we.
+    input  wire        ss_sh,
+    input  wire        ss_si,
+    output wire        ss_so,
+    input  wire        ss_ir,
+    input  wire [ 6:0] ss_ir_a,
+    input  wire        ss_ir_we,
+    input  wire [ 7:0] ss_ir_d,
+    output reg  [ 7:0] ss_ir_q,
+    output wire [ 7:0] ir_q,
+    input  wire        ss_iq_we
 );
 
 `ifdef WR2_JT8051
@@ -38,10 +54,38 @@ module wrally2_mcu #(
     assign rom_addr = rom_addr_r;
     assign rom_en   = cen_eff;
 
-    jtframe_ram_rst #(.AW(7),.CEN_RD(1)) u_iram (
-        .rst(rst), .clk(clk), .cen(cen_eff),
-        .addr(core_ram_adr), .data(core_ram_d), .we(core_ram_wr), .q(core_ram_q)
-    );
+    // The internal RAM as jtframe_ram_rst (cleared under reset, its output
+    // read on cen, before a write there) on port A, the save state's port on
+    // port B: one true dual-port M10K. The state's copy of the output
+    // register stands beside the RAM's (ir_ss), until the next cen reads it.
+    (* ramstyle = "no_rw_check" *) reg [7:0] iram [0:127];
+    reg  [6:0] ir_rcnt = 7'd0;
+    reg        ir_rstl = 1'b0;
+    reg  [7:0] ir_ram_q = 8'd0, ir_ss_q = 8'd0;
+    reg        ir_ss = 1'b0;
+    wire       ir_cen  = ir_rstl | cen_eff;
+    wire [6:0] ir_a    = ir_rstl ? ir_rcnt : core_ram_adr;
+    wire       ir_we   = ir_rstl | (cen_eff & core_ram_wr);
+    wire [7:0] ir_d    = ir_rstl ? 8'd0 : core_ram_d;
+    always @(posedge clk) begin
+        ir_rstl <= rst;
+        if (ir_rstl) ir_rcnt <= ir_rcnt + 7'd1;
+    end
+    always @(posedge clk)
+        if (ir_cen) begin
+            if (ir_we) iram[ir_a] <= ir_d;
+            ir_ram_q <= iram[ir_a];
+        end
+    always @(posedge clk) begin
+        if (ss_ir & ss_ir_we) iram[ss_ir_a] <= ss_ir_d;
+        ss_ir_q <= iram[ss_ir_a];
+    end
+    always @(posedge clk)
+        if (ir_cen)        ir_ss <= 1'b0;
+        else if (ss_iq_we) begin ir_ss <= 1'b1; ir_ss_q <= ss_ir_d; end
+    wire [7:0] ir_qr = ir_ss ? ir_ss_q : ir_ram_q;
+    assign core_ram_q = ir_qr;
+    assign ir_q       = ir_qr;
 
     reg [15:0] x_addr_r = 16'd0;
     reg [ 7:0] x_dout_r = 8'd0;
@@ -77,7 +121,8 @@ module wrally2_mcu #(
         .rom_data(rom_byte), .rom_addr(core_rom_adr),
         .ram_din(core_ram_q), .ram_dout(core_ram_d), .ram_addr(core_ram_adr), .ram_we(core_ram_wr),
         .x_din(xdata_din), .x_dout(core_datax_o), .x_addr(core_adrx),
-        .x_wr(core_wrx), .x_acc(core_memx)
+        .x_wr(core_wrx), .x_acc(core_memx),
+        .ss_sh(ss_sh), .ss_si(ss_si), .ss_so(ss_so)
     );
 `else
     // mc8051 (Oregano, through GHDL): one cen a machine cycle, so the tick
@@ -89,6 +134,10 @@ module wrally2_mcu #(
         cen_div <= (divcnt==4'd1) && cen;
     end
     wire cen_eff = (DIVCEN!=0) ? cen_div : cen;
+    // (no save states with mc8051)
+    assign ss_so = 1'b0;
+    assign ir_q  = 8'd0;
+    always @(posedge clk) ss_ir_q <= 8'd0;
 
     wire [15:0] core_rom_adr;
     wire [ 7:0] core_ram_q, core_ram_d, core_ram_adr;

@@ -30,7 +30,17 @@ module wrally2_gae1_sound #(
     input  wire        rom_ok,
 
     output reg signed [15:0] snd_l, snd_r,
-    output reg         sample
+    output reg         sample,
+
+    // Save states. ss_quiet: the bus's writes to the registers change only
+    // the registers (a state's words), never which channels run. The rest
+    // of the channels' state, the sample's phase in ticks and the outputs
+    // are read here and written by their *_we from ss_d.
+    input  wire        ss_quiet,
+    output wire [12:0] ss_div,
+    output wire [6:0]  ss_active, ss_loop, ss_chunk,
+    input  wire        ss_div_we, ss_active_we, ss_loop_we, ss_chunk_we, ss_l_we, ss_r_we,
+    input  wire [15:0] ss_d
 );
 
     reg [15:0] sndregs [0:55];
@@ -50,6 +60,7 @@ module wrally2_gae1_sound #(
         else if (TICKDIV != 0) begin
             cen <= tick_due;
             if (tick) divcnt <= (divcnt == 13'd0) ? TICKDIV[12:0] - 13'd1 : divcnt - 13'd1;
+            if (ss_div_we) divcnt <= ss_d[12:0];
         end
         else if (divcnt == CLKDIV-1) begin divcnt <= 0; cen <= 1; end
         else begin divcnt <= divcnt + 1'b1; cen <= 0; end
@@ -93,7 +104,7 @@ module wrally2_gae1_sound #(
                 if (cpu_uds) sndregs[cpu_reg[5:0]][15:8] <= cpu_wdata[15:8];
                 if (cpu_lds) sndregs[cpu_reg[5:0]][7:0]  <= cpu_wdata[7:0];
 
-                if (cpu_reg[2:0]==3'd3 || cpu_reg[2:0]==3'd7) begin
+                if (!ss_quiet && (cpu_reg[2:0]==3'd3 || cpu_reg[2:0]==3'd7)) begin
 
                     if (sndregs[cpu_reg[5:0] - 6'd1] != 16'd0 && cpu_wdata != 16'd0) begin
                         active[cpu_reg[5:3]] <= 1'b1;
@@ -187,8 +198,23 @@ module wrally2_gae1_sound #(
                 end
                 default: st <= IDLE;
             endcase
+
+            for (i=0;i<7;i=i+1) begin
+                if (ss_active_we) active[i]   <= ss_d[i];
+                if (ss_loop_we)   loop[i]     <= ss_d[i];
+                if (ss_chunk_we)  chunkNum[i] <= ss_d[i];
+            end
+            if (ss_l_we) snd_l <= ss_d;
+            if (ss_r_we) snd_r <= ss_d;
         end
     end
+    assign ss_div = divcnt;
+    genvar gi;
+    generate for (gi = 0; gi < 7; gi = gi + 1) begin : g_ssq
+        assign ss_active[gi] = active[gi];
+        assign ss_loop[gi]   = loop[gi];
+        assign ss_chunk[gi]  = chunkNum[gi];
+    end endgenerate
 
     // synthesis translate_off
     initial begin st=IDLE; rom_cs=0; sample=0; ch=0; snd_l=0; snd_r=0;

@@ -12,7 +12,7 @@ lint_off -file "*/pocket/lint/altera_stubs.v"
 lint_off -file "*/rtl/*"
 // core_top.v carries Analogue's full pin list and command-bridge status set;
 // most of it is unused by this core by design (cart, link, IR, pads 3-4,
-// analog sticks, RTC, savestates, the PSRAMs). Initial values on registers are FPGA
+// analog sticks, RTC, the PSRAMs). Initial values on registers are FPGA
 // power-up values, deliberately.
 lint_off -rule UNUSEDSIGNAL -file "*/pocket/src/fpga/core/core_top.v"
 lint_off -rule PROCASSINIT  -file "*/pocket/src/fpga/core/*"
@@ -27,7 +27,9 @@ lint_off -rule UNUSEDSIGNAL -file "*/pocket/src/fpga/core/pocket_*.sv" -match "*
 // elaboration, where the file-wide waiver above does not reach.
 lint_off -rule COMBDLY     -file "*/core_bridge_cmd.v"
 lint_off -rule MULTIDRIVEN -file "*/core_bridge_cmd.v"
-// Generated jt8051 headers (build/gen) and the board's warnings that land
+// Generated jt8051 headers (build/gen), fx68k as the harness takes it
+// (build/fx68k: hdl/fx68k.sv with its structs packed), and the board's warnings that land
 // on third-party lines late in elaboration.
 lint_off -file "*/build/gen/*"
+lint_off -file "*/build/fx68k/*" -match "*"
 lint_off -rule MULTIDRIVEN -file "*/fx68k.sv"

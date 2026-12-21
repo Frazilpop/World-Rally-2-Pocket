@@ -54,7 +54,15 @@ module wrally2_vmem (
 
     // the palette, for the pixel
     input  wire [11:0] pal_a,
-    output reg  [15:0] pal_q
+    output reg  [15:0] pal_q,
+
+    // save states: the sprite buffer's word ss_sb_a (bank = [1:0]) through
+    // the copy's port, read two clocks later in ss_sb_q, written by
+    // ss_sb_we, while no copy runs (a copy starts only on IRQ 6's tick)
+    input  wire [14:0] ss_sb_a,
+    input  wire        ss_sb_we,
+    input  wire [15:0] ss_sb_d,
+    output wire [15:0] ss_sb_q
 );
 
 `ifdef VERILATOR
@@ -64,6 +72,11 @@ reg        sc_we   /*verilator public_flat_rw*/ = 1'b0;
 reg [1:0]  sc_sel  /*verilator public_flat_rw*/ = 2'd0;
 reg [14:0] sc_addr /*verilator public_flat_rw*/ = 15'd0;
 reg [15:0] sc_data /*verilator public_flat_rw*/ = 16'd0;
+`else
+wire        sc_we   = 1'b0;
+wire [1:0]  sc_sel  = 2'd0;
+wire [14:0] sc_addr = 15'd0;
+wire [15:0] sc_data = 16'd0;
 `endif
 
 // ================================================================ VRAM
@@ -143,20 +156,25 @@ always @(posedge clk) begin
 end
 assign copying = snap | cp_run | cp_wr;
 
-reg  [15:0] s_q [0:3];
-reg  [1:0]  spr_bank_q;
+wire [15:0] s_q [0:3];
+wire [15:0] p_q [0:3];
+reg  [1:0]  spr_bank_q, ss_sb_bq;
+// Each bank two byte lanes of wrally2_vram8, one true dual-port M10K group
+// a lane: port A the copy's write, or the save state's read and write (a
+// second read port written beside the first made Quartus copy the RAM).
 generate for (k = 0; k < 4; k = k + 1) begin : g_sbuf
-    (* ramstyle = "no_rw_check" *) reg [15:0] m [0:8191];
-    always @(posedge clk) begin
-        if (cp_wr) m[b_row_q] <= b_qv[16*k +: 16];
-`ifdef VERILATOR
-        if (sc_we && sc_sel == 2'd1 && sc_addr[1:0] == k) m[sc_addr[14:2]] <= sc_data;
-`endif
-        s_q[k] <= m[spr_a[14:2]];
-    end
+    wire        scw = sc_we && sc_sel == 2'd1 && sc_addr[1:0] == k;
+    wire [12:0] pa  = scw ? sc_addr[14:2] : cp_wr ? b_row_q : ss_sb_a[14:2];
+    wire        pwe = scw | cp_wr | (ss_sb_we && ss_sb_a[1:0] == k);
+    wire [15:0] pd  = scw ? sc_data : cp_wr ? b_qv[16*k +: 16] : ss_sb_d;
+    wrally2_vram8 u_hi (.clk(clk), .a_addr(pa), .a_we(pwe), .a_d(pd[15:8]), .a_q(p_q[k][15:8]),
+                        .b_addr(spr_a[14:2]), .b_q(s_q[k][15:8]));
+    wrally2_vram8 u_lo (.clk(clk), .a_addr(pa), .a_we(pwe), .a_d(pd[7:0]), .a_q(p_q[k][7:0]),
+                        .b_addr(spr_a[14:2]), .b_q(s_q[k][7:0]));
 end endgenerate
-always @(posedge clk) spr_bank_q <= spr_a[1:0];
-assign spr_q = s_q[spr_bank_q];
+always @(posedge clk) begin spr_bank_q <= spr_a[1:0]; ss_sb_bq <= ss_sb_a[1:0]; end
+assign spr_q   = s_q[spr_bank_q];
+assign ss_sb_q = p_q[ss_sb_bq];
 
 // ================================================================ palette
 (* ramstyle = "no_rw_check" *) reg [7:0] pal_hi [0:4095];

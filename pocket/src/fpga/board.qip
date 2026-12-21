@@ -1,7 +1,6 @@
 # The board's RTL: everything wrally2_board needs that is not part of the
 # Pocket shell. ap_core.qsf pulls it in whole. Keep in step with
-# sim/wrally2/build.sh, which compiles the same list (with fx68k's
-# hdl/verilator/ variant instead).
+# sim/wrally2/build.sh, which compiles the same list.
 #
 # Paths are relative to this file (pocket/src/fpga), via $::quartus(qip_path),
 # so the list works from any project that includes it.
@@ -18,6 +17,7 @@ set t [file join $q ../../../third_party]
 set g [file join $q ../../../build/gen]
 
 set_global_assignment -name SYSTEMVERILOG_FILE [file join $r top/wrally2_board.sv]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $r top/wrally2_state.sv]
 set_global_assignment -name SYSTEMVERILOG_FILE [file join $r mem/wrally2_romport.sv]
 set_global_assignment -name VERILOG_FILE       [file join $r mem/wrally2_vmem.v]
 set_global_assignment -name VERILOG_FILE       [file join $r cpu/wrally2_main.v]

@@ -16,6 +16,9 @@
 //                         the monitor-0 sprites); wrally2_vmem, one VRAM,
 //                         the sprite buffer and the palette
 //   GAE1 sound            wrally2_gae1_sound, 7 channels
+//   save states           wrally2_state: the board stopped with board time,
+//                         read and written through a window of 16-bit words
+//                         (docs in that module)
 //
 // SDRAM line ports (64-bit lines, in the layout tools/pocket/build_rom.py
 // writes): 0 the 68000's program, 1 tilemap 0, 2 sprites, 3 sound. A tile
@@ -105,7 +108,24 @@ module wrally2_board #(
     output wire        diag_irq,
     output wire        diag_copying,
     output wire        diag_spr_cut,
-    output wire        diag_tm_ovr
+    output wire        diag_tm_ovr,
+
+    // Save states (wrally2_state). ss_rst is power-up's and until the ROM is
+    // in, so a wake's file is seen under the core's reset; game is the set,
+    // which a state must match. ss_frozen: board time stopped for a state.
+    input  wire        ss_rst,
+    input  wire [2:0]  game,
+    input  wire        ss_save,
+    input  wire        ss_go,
+    output wire [1:0]  ss_status,
+    output wire        ss_loading,
+    output wire        ss_refused,
+    input  wire [17:0] ss_addr,
+    input  wire        ss_rd,
+    output wire [15:0] ss_do,
+    input  wire        ss_wr,
+    input  wire [15:0] ss_di,
+    output wire        ss_frozen
 );
 
 // SDRAM regions, word addresses
@@ -115,6 +135,33 @@ localparam [SDR_AW:1] W_GFX     = SDR_AW'(25'h0100000);    // byte 0x0200000
 
 // ================================================================ resets
 wire cpu_rst = rst | ~rom_loaded;
+
+// the save state's wires (wrally2_state, below)
+wire        ss_freeze, ss_run68, ss_rst68, ss_noirq, ss_ph0, ss_cinval, ph1_gap, ss_stop;
+wire        ss_park68, ss_parkdisp68, fx_atstart, fx_atdisp, fx_busidle;
+wire [9:0]  fx_uaddr;
+wire [4:0]  fx_rega;
+wire [31:0] fx_regq, fx_regd, fx_pc;
+wire [15:0] fx_sr, fx_misc, fx_grpdisp, fx_clk, fx_srd, fx_miscd, fx_grpd, fx_clkd;
+wire        fx_regwe, fx_srwe, fx_miscwe, fx_grpwe, fx_clkwe;
+wire        ss_vec;
+wire [31:0] ss_vec_sp, ss_vec_pc;
+wire        cpu_asn, cpu_vec3;
+wire [2:0]  cpu_ipl_n;
+wire        ss_bus, ss_as, ss_rw, bus_rdy, bus_idle;
+wire [23:1] ss_a;
+wire [15:0] ss_d, bus_q;
+wire        ss_sh, ss_si, mcu_so, ss_ir, ss_ir_we, ss_ds, ss_ds_we, ss_sb_we;
+wire [6:0]  ss_ir_a;
+wire [7:0]  ss_byte_d, ss_ir_q, ss_ds_q, ir_q, mrom_q;
+wire [14:0] ss_ds_a, ss_sb_a;
+wire [15:0] ss_sb_d, ss_sb_q;
+wire [5:0]  acc_q;
+wire        irq_pend_q;
+wire [23:0] adc_q;
+wire        iq_we;
+wire [9:0]  pos_h;
+wire [8:0]  pos_v;
 
 // ================================================================ clocks
 reg [31:0] pix_acc = 32'd0;
@@ -187,10 +234,23 @@ wire [31:0] irq_fstep = irq_two ? 32'd2 : 32'd1;
 wire        irq_wrap  = irq_acc + irq_step >= IRQ_DEN;
 wire        irq_fwrap = irq_first <= irq_fstep;
 wire        board_irq = cpu_tick && (irq_run ? irq_wrap : irq_fwrap);
+// (a save state's words: aux, below)
+wire [15:0] aux_d;
+wire        aux_we;
+wire [4:0]  aux_i;
+wire        aw_irqa_hi = aux_we && aux_i == 5'd5,  aw_irqa_lo = aux_we && aux_i == 5'd6;
+wire        aw_irqf_hi = aux_we && aux_i == 5'd7,  aw_irqf_lo = aux_we && aux_i == 5'd8;
+wire        aw_irql    = aux_we && aux_i == 5'd9,  aw_irqr    = aux_we && aux_i == 5'd10;
 always @(posedge clk) begin
     if (cpu_rst) begin
         irq_first <= IRQ_FIRST; irq_run <= 1'b0; irq_acc <= 32'd0; irq_lost <= 16'd0;
     end else begin
+        if (aw_irqa_hi) irq_acc[31:16]   <= aux_d;
+        if (aw_irqa_lo) irq_acc[15:0]    <= aux_d;
+        if (aw_irqf_hi) irq_first[31:16] <= aux_d;
+        if (aw_irqf_lo) irq_first[15:0]  <= aux_d;
+        if (aw_irql)    irq_lost         <= aux_d;
+        if (aw_irqr)    irq_run          <= aux_d[1];
         if (cpu_tick) begin
             if (!irq_run) begin
                 irq_first <= irq_first - irq_fstep;
@@ -209,12 +269,14 @@ end
 
 // ================================================================ inputs
 wire [15:0] in0, in1, in2, in3;
+wire [1:0]  gears_q;
 wrally2_inputs u_inputs (
     .clk(clk),
     .dipsw(dsw),
     .joystick1(~p1), .joystick2(~p2),
     .coin(~coin), .start(~start),
     .service(~service), .test(~test),
+    .ss_freeze(ss_freeze), .ss_q(gears_q), .ss_we(aux_we && aux_i == 5'd23), .ss_d(aux_d[1:0]),
     .port_in0(in0), .port_in1(in1), .port_in2(in2), .port_in3(in3)
 );
 
@@ -223,7 +285,7 @@ wire        main_cs, main_ok;
 wire [19:1] main_addr;
 wire [63:0] main_line;
 wrally2_romport #(.AW(SDR_AW), .LINES(4)) u_rp_main (
-    .clk(clk), .rst(cpu_rst),
+    .clk(clk), .rst(cpu_rst), .inval(ss_cinval),
     .cs(main_cs), .line(W_MAINCPU + {main_addr[19:3], 2'b00}),
     .ok(main_ok), .data(main_line),
     .rom_req(rom_req[0]), .rom_addr(rom_addr[0]), .rom_ack(rom_ack[0]), .rom_dout(rom_dout[0])
@@ -243,17 +305,17 @@ wire [20:0] spr_ra;  wire spr_ok;   wire [63:0] spr_line;
 wire [23:0] snd_ra;  wire snd_cs;   wire snd_ok;  wire [63:0] snd_line;
 
 wrally2_romport #(.AW(SDR_AW)) u_rp_tm0 (
-    .clk(clk), .rst(cpu_rst),
+    .clk(clk), .rst(cpu_rst), .inval(1'b0),
     .cs(1'b1), .line(gfx_line(tm0_a)), .ok(tm0_ok), .data(tm0_line),
     .rom_req(rom_req[1]), .rom_addr(rom_addr[1]), .rom_ack(rom_ack[1]), .rom_dout(rom_dout[1])
 );
 wrally2_romport #(.AW(SDR_AW)) u_rp_spr (
-    .clk(clk), .rst(cpu_rst),
+    .clk(clk), .rst(cpu_rst), .inval(1'b0),
     .cs(1'b1), .line(gfx_line(spr_ra)), .ok(spr_ok), .data(spr_line),
     .rom_req(rom_req[2]), .rom_addr(rom_addr[2]), .rom_ack(rom_ack[2]), .rom_dout(rom_dout[2])
 );
 wrally2_romport #(.AW(SDR_AW)) u_rp_snd (
-    .clk(clk), .rst(cpu_rst),
+    .clk(clk), .rst(cpu_rst), .inval(ss_cinval),
     .cs(snd_cs), .line(gfx_line(snd_ra[20:0])), .ok(snd_ok), .data(snd_line),
     .rom_req(rom_req[3]), .rom_addr(rom_addr[3]), .rom_ack(rom_ack[3]), .rom_dout(rom_dout[3])
 );
@@ -301,16 +363,47 @@ wrally2_main u_main (
     .sram_req(sram_req), .sram_we(sram_we), .sram_addr(sram_addr), .sram_din(sram_din),
     .sram_be(sram_be), .sram_ack(sram_ack), .sram_dout(sram_dout),
     .scr_dl_addr(scr_dl_addr), .scr_dl_data(scr_dl_data), .scr_dl_we(scr_dl_we),
+    .ss_freeze(ss_freeze), .ss_run68(ss_run68), .ss_rst68(ss_rst68), .ss_noirq(ss_noirq),
+    .ph1_gap(ph1_gap), .ss_stop(ss_stop),
+    .ss_park68(ss_park68), .ss_parkdisp68(ss_parkdisp68),
+    .fx_atstart(fx_atstart), .fx_atdisp(fx_atdisp), .fx_busidle(fx_busidle), .fx_uaddr(fx_uaddr),
+    .fx_rega(fx_rega), .fx_regq(fx_regq), .fx_regwe(fx_regwe), .fx_regd(fx_regd),
+    .fx_pc(fx_pc), .fx_sr(fx_sr), .fx_misc(fx_misc), .fx_grpdisp(fx_grpdisp), .fx_clk(fx_clk),
+    .fx_srwe(fx_srwe), .fx_miscwe(fx_miscwe), .fx_grpwe(fx_grpwe), .fx_clkwe(fx_clkwe),
+    .fx_srd(fx_srd), .fx_miscd(fx_miscd), .fx_grpd(fx_grpd), .fx_clkd(fx_clkd),
+    .ss_vec(ss_vec), .ss_vec_sp(ss_vec_sp), .ss_vec_pc(ss_vec_pc),
+    .cpu_asn(cpu_asn), .cpu_vec3(cpu_vec3), .cpu_ipl_n(cpu_ipl_n),
+    .ss_bus(ss_bus), .ss_as(ss_as), .ss_a(ss_a), .ss_d(ss_d), .ss_rw(ss_rw),
+    .ss_q(bus_q), .ss_rdy(bus_rdy), .bus_idle(bus_idle),
+    .aux_d(aux_d),
+    .acc_q(acc_q), .acc_we(aux_we && aux_i == 5'd4), .credit_we(aux_we && aux_i == 5'd3), .ph0(ss_ph0),
+    .irq_pend_q(irq_pend_q), .irq_pend_we(aw_irqr),
+    .mrom_q(mrom_q), .mrom_we(aux_we && aux_i == 5'd24),
+    .adc_q(adc_q), .adc_ls_we(aux_we && aux_i == 5'd21), .adc_sh_we(aux_we && aux_i == 5'd22),
+    .ss_sh(ss_sh), .ss_si(ss_si), .ss_so(mcu_so),
+    .ss_ir(ss_ir), .ss_ir_a(ss_ir_a), .ss_ir_we(ss_ir_we),
+    .ss_ir_d(iq_we ? aux_d[7:0] : ss_byte_d), .ss_ir_q(ss_ir_q),
+    .ir_q(ir_q), .ss_iq_we(iq_we),
+    .ss_ds(ss_ds), .ss_ds_a(ss_ds_a), .ss_ds_we(ss_ds_we), .ss_ds_d(ss_byte_d), .ss_ds_q(ss_ds_q),
     .dbg_mcu_pcmax(), .dbg_mcu_fetch(), .dbg_mcuw(), .dbg_mcu_scrw(), .dbg_key()
 );
+assign iq_we = aux_we && aux_i == 5'd24;
 
 // ================================================================ sound
+wire [12:0] snd_div;
+wire [6:0]  snd_active, snd_loop, snd_chunk;
 wrally2_gae1_sound #(.TICKDIV(1664)) u_snd (
     .clk(clk), .rst(cpu_rst), .tick(cpu_tick), .busy(snd_busy),
     .cs_sound(sndreg_cs), .cpu_aw(vmem_addr[7:1]), .cpu_we(sndreg_we),
     .cpu_uds(vmem_uds), .cpu_lds(vmem_lds), .cpu_wdata(vmem_wdata), .cpu_rdata(snd_rdata),
     .rom_addr(snd_ra), .rom_cs(snd_cs), .rom_data(snd_byte), .rom_ok(snd_ok),
-    .snd_l(snd_l), .snd_r(snd_r), .sample(snd_sample)
+    .snd_l(snd_l), .snd_r(snd_r), .sample(snd_sample),
+    .ss_quiet(ss_bus),
+    .ss_div(snd_div), .ss_active(snd_active), .ss_loop(snd_loop), .ss_chunk(snd_chunk),
+    .ss_div_we(aux_we && aux_i == 5'd15), .ss_active_we(aux_we && aux_i == 5'd16),
+    .ss_loop_we(aux_we && aux_i == 5'd17), .ss_chunk_we(aux_we && aux_i == 5'd18),
+    .ss_l_we(aux_we && aux_i == 5'd19), .ss_r_we(aux_we && aux_i == 5'd20),
+    .ss_d(aux_d)
 );
 
 // ================================================================ video
@@ -327,7 +420,8 @@ wrally2_vmem u_vmem (
     .tp_rd(tp0_rd), .tp_idx(tp0_idx), .tp_q(tp0_q),
     .wrd_a(wrd_a), .wrd_q(wrd_q),
     .snap(board_irq), .copying(vram_copying), .spr_a(spr_a), .spr_q(spr_q),
-    .pal_a(pal_a), .pal_q(pal_q)
+    .pal_a(pal_a), .pal_q(pal_q),
+    .ss_sb_a(ss_sb_a), .ss_sb_we(ss_sb_we), .ss_sb_d(ss_sb_d), .ss_sb_q(ss_sb_q)
 );
 
 // The sprite engine's vregs change only at IRQ 6, with the buffer. The game
@@ -349,11 +443,17 @@ reg        sc_vfollow /*verilator public_flat_rw*/ = 1'b0;  // scene mode: take 
 `else
 wire       sc_vfollow = 1'b0;
 `endif
-always @(posedge clk) if (board_irq || sc_vfollow) begin
-    spr_vnext0 <= vreg0;
-    spr_vnext1 <= vreg1;
-    spr_vreg0  <= sc_vfollow ? vreg0 : spr_vnext0;
-    spr_vreg1  <= sc_vfollow ? vreg1 : spr_vnext1;
+always @(posedge clk) begin
+    if (board_irq || sc_vfollow) begin
+        spr_vnext0 <= vreg0;
+        spr_vnext1 <= vreg1;
+        spr_vreg0  <= sc_vfollow ? vreg0 : spr_vnext0;
+        spr_vreg1  <= sc_vfollow ? vreg1 : spr_vnext1;
+    end
+    if (aux_we && aux_i == 5'd11) spr_vreg0  <= aux_d;
+    if (aux_we && aux_i == 5'd12) spr_vreg1  <= aux_d;
+    if (aux_we && aux_i == 5'd13) spr_vnext0 <= aux_d;
+    if (aux_we && aux_i == 5'd14) spr_vnext1 <= aux_d;
 end
 
 // The video's own vblank IRQ is left unused: IRQ 6 is board time's (above),
@@ -370,10 +470,72 @@ wrally2_video_top u_video (
     .vga_r(r), .vga_g(g), .vga_b(b),
     .hsync(hs), .vsync(vs), .hblank(hblank), .vblank(vblank), .de(),
     .vblank_irq(vblank_irq),
-    .spr_cut(diag_spr_cut), .tm_ovr(diag_tm_ovr)
+    .spr_cut(diag_spr_cut), .tm_ovr(diag_tm_ovr),
+    .pos_h(pos_h), .pos_v(pos_v)
 );
 assign diag_irq     = board_irq;
 assign diag_copying = vram_copying;
+
+// ================================================================ save states
+
+// The board's words (wrally2_state's 3-24; SAVESTATES.md, The format)
+wire [399:0] aux_q;
+assign aux_q[  0 +: 48] = 48'd0;
+assign aux_q[ 48 +: 16] = {4'd0, diag_owed};                // credit
+assign aux_q[ 64 +: 16] = {10'd0, acc_q};
+assign aux_q[ 80 +: 16] = irq_acc[31:16];
+assign aux_q[ 96 +: 16] = irq_acc[15:0];
+assign aux_q[112 +: 16] = irq_first[31:16];
+assign aux_q[128 +: 16] = irq_first[15:0];
+assign aux_q[144 +: 16] = irq_lost;
+assign aux_q[160 +: 16] = {14'd0, irq_run, irq_pend_q};
+assign aux_q[176 +: 16] = spr_vreg0;
+assign aux_q[192 +: 16] = spr_vreg1;
+assign aux_q[208 +: 16] = spr_vnext0;
+assign aux_q[224 +: 16] = spr_vnext1;
+assign aux_q[240 +: 16] = {3'd0, snd_div};
+assign aux_q[256 +: 16] = {9'd0, snd_active};
+assign aux_q[272 +: 16] = {9'd0, snd_loop};
+assign aux_q[288 +: 16] = {9'd0, snd_chunk};
+assign aux_q[304 +: 16] = snd_l;
+assign aux_q[320 +: 16] = snd_r;
+assign aux_q[336 +: 16] = {8'd0, adc_q[7:0]};
+assign aux_q[352 +: 16] = adc_q[23:8];
+assign aux_q[368 +: 16] = {14'd0, gears_q};
+assign aux_q[384 +: 16] = {mrom_q, ir_q};
+
+// The video's vblank IRQ lasts a pixel: one clock of it a frame.
+reg  vbirq_q = 1'b0;
+always @(posedge clk) vbirq_q <= vblank_irq;
+wire frame_edge = vblank_irq & ~vbirq_q;
+
+wrally2_state u_state (
+    .clk(clk), .rst(ss_rst), .board_rst(cpu_rst), .game(game),
+    .ss_save(ss_save), .ss_go(ss_go), .ss_status(ss_status),
+    .ss_loading(ss_loading), .ss_refused(ss_refused),
+    .ss_addr(ss_addr), .ss_rd(ss_rd), .ss_do(ss_do), .ss_wr(ss_wr), .ss_di(ss_di),
+    .dl_wr(dl_wr), .dl_data(dl_data),
+    .vpos(pos_v), .hpos(pos_h), .pix(pix_acc[15:0]), .frame_edge(frame_edge),
+    .ss_freeze(ss_freeze), .ss_run68(ss_run68), .ss_ph0(ss_ph0), .ss_noirq(ss_noirq),
+    .ss_cinval(ss_cinval), .ph1_gap(ph1_gap), .ss_stop(ss_stop), .cpu_hold(cpu_hold), .rom_idle(~rom_req[0]),
+    .ss_park68(ss_park68), .ss_parkdisp68(ss_parkdisp68), .ss_rst68(ss_rst68),
+    .fx_atstart(fx_atstart), .fx_atdisp(fx_atdisp), .fx_busidle(fx_busidle), .fx_uaddr(fx_uaddr),
+    .fx_regq(fx_regq), .fx_pc(fx_pc), .fx_sr(fx_sr), .fx_misc(fx_misc),
+    .fx_grpdisp(fx_grpdisp), .fx_clk(fx_clk),
+    .fx_rega(fx_rega), .fx_regwe(fx_regwe), .fx_regd(fx_regd),
+    .fx_srwe(fx_srwe), .fx_miscwe(fx_miscwe), .fx_grpwe(fx_grpwe), .fx_clkwe(fx_clkwe),
+    .fx_srd(fx_srd), .fx_miscd(fx_miscd), .fx_grpd(fx_grpd), .fx_clkd(fx_clkd),
+    .ss_vec(ss_vec), .ss_vec_sp(ss_vec_sp), .ss_vec_pc(ss_vec_pc),
+    .cpu_asn(cpu_asn), .cpu_vec3(cpu_vec3), .cpu_ipl_n(cpu_ipl_n), .bus_idle(bus_idle),
+    .ss_bus(ss_bus), .ss_as(ss_as), .ss_a(ss_a), .ss_d(ss_d), .ss_rw(ss_rw),
+    .bus_q(bus_q), .bus_rdy(bus_rdy),
+    .ss_sh(ss_sh), .ss_si(ss_si), .mcu_so(mcu_so),
+    .ss_ir(ss_ir), .ss_ir_a(ss_ir_a), .ss_ir_we(ss_ir_we), .ss_byte_d(ss_byte_d), .ss_ir_q(ss_ir_q),
+    .ss_ds(ss_ds), .ss_ds_a(ss_ds_a), .ss_ds_we(ss_ds_we), .ss_ds_q(ss_ds_q),
+    .ss_sb_a(ss_sb_a), .ss_sb_we(ss_sb_we), .ss_sb_d(ss_sb_d), .ss_sb_q(ss_sb_q),
+    .aux_q(aux_q), .aux_we(aux_we), .aux_i(aux_i), .aux_d(aux_d)
+);
+assign ss_frozen = ss_freeze;
 
 // ================================================================ harness probes
 // Read by sim/wrally2/tb_wrally2.cpp for the bus traces; nothing uses them.

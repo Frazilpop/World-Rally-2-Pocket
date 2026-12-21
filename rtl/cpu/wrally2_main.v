@@ -51,6 +51,67 @@ module wrally2_main (
     input  wire [ 7:0] scr_dl_data,
     input  wire        scr_dl_we,
 
+    // ---- save states (wrally2_state; SAVESTATES.md)
+    // board time stopped; the 68000's enables alone; its reset; IPL held off
+    input  wire        ss_freeze,
+    input  wire        ss_run68,
+    input  wire        ss_rst68,
+    input  wire        ss_noirq,
+    output wire        ph1_gap,
+    input  wire        ss_stop,
+    // the 68000's own (fx68k-state.patch)
+    input  wire        ss_park68, ss_parkdisp68,
+    output wire        fx_atstart, fx_atdisp, fx_busidle,
+    output wire [9:0]  fx_uaddr,
+    input  wire [4:0]  fx_rega,
+    output wire [31:0] fx_regq,
+    input  wire        fx_regwe,
+    input  wire [31:0] fx_regd,
+    output wire [31:0] fx_pc,
+    output wire [15:0] fx_sr, fx_misc, fx_grpdisp, fx_clk,
+    input  wire        fx_srwe, fx_miscwe, fx_grpwe, fx_clkwe,
+    input  wire [15:0] fx_srd, fx_miscd, fx_grpd, fx_clkd,
+    input  wire        ss_vec,
+    input  wire [31:0] ss_vec_sp, ss_vec_pc,
+    output wire        cpu_asn,        // the 68000's AS
+    output wire        cpu_vec3,       // its address is word 3 (the reset PC's low word)
+    output wire [2:0]  cpu_ipl_n,
+    // the bus, as the 68000 drives it (word cycles, the 68000 parked or in reset)
+    input  wire        ss_bus,
+    input  wire        ss_as,
+    input  wire [23:1] ss_a,
+    input  wire [15:0] ss_d,
+    input  wire        ss_rw,
+    output wire [15:0] ss_q,
+    output wire        ss_rdy,         // read data there, or the write done
+    output wire        bus_idle,       // no SRAM request in hand
+    // board words: aux_d written to the one whose *_we is high
+    input  wire [15:0] aux_d,
+    output wire [5:0]  acc_q,
+    input  wire        acc_we, credit_we, ph0,
+    output wire        irq_pend_q,
+    input  wire        irq_pend_we,
+    output wire [7:0]  mrom_q,
+    input  wire        mrom_we,
+    output wire [23:0] adc_q,          // {sh1, sh0, LS259}
+    input  wire        adc_ls_we, adc_sh_we,
+    // the DS5002: its chain, its internal RAM, its SRAM (port A, a byte)
+    input  wire        ss_sh,
+    input  wire        ss_si,
+    output wire        ss_so,
+    input  wire        ss_ir,
+    input  wire [6:0]  ss_ir_a,
+    input  wire        ss_ir_we,
+    input  wire [7:0]  ss_ir_d,
+    output wire [7:0]  ss_ir_q,
+    output wire [7:0]  ir_q,
+    input  wire        ss_iq_we,
+    input  wire        ss_ds,
+    input  wire [14:0] ss_ds_a,
+    input  wire        ss_ds_we,
+    input  wire [7:0]  ss_ds_d,
+    output wire [7:0]  ss_ds_q,
+
     output wire [15:0] dbg_mcu_pcmax,
     output wire [15:0] dbg_mcu_fetch,
     output wire [15:0] dbg_mcuw,
@@ -61,7 +122,8 @@ module wrally2_main (
     wire [23:1] eab;
     wire        ASn, LDSn, UDSn, eRWn;
     wire [15:0] oEdb;
-    reg  [15:0] iEdb;
+    reg  [15:0] iEdb;               // the bus's read data
+    wire [15:0] cpu_iEdb;           // the 68000's
     wire        DTACKn;
     reg         VPAn;
     wire        FC0, FC1, FC2;
@@ -69,10 +131,21 @@ module wrally2_main (
     wire [2:0]  fc = {FC2, FC1, FC0};
     wire        cpu_cen, cpu_cenb, cpu_mid;
 
+    // A load's restore clocks the 68000 alone (ss_run68), phi1 and phi2 in
+    // turn under the freeze, with no tick, so nothing else moves. The
+    // enables stop in the very clock it parks (at the reset's dispatch, or
+    // at the boundary with its bus idle): one more, and a prefetch still in
+    // flight at the dispatch leaves the sequencer waiting on a bus cycle that
+    // has gone (Snow Board Championship's finding, with this engine).
+    reg         solo_ph = 1'b0;
+    wire        solo_stop = (ss_parkdisp68 & fx_atdisp & ~ss_vec) | (ss_park68 & fx_atstart & fx_busidle);
+    wire        solo_go   = ss_run68 & ~solo_stop;
+    always @(posedge clk) solo_ph <= !ss_run68 ? 1'b0 : solo_go ? ~solo_ph : solo_ph;
+
     fx68k u_cpu (
         .clk(clk), .HALTn(1'b1),
-        .extReset(rst), .pwrUp(rst),
-        .enPhi1(cpu_cen), .enPhi2(cpu_cenb),
+        .extReset(rst | ss_rst68), .pwrUp(rst),
+        .enPhi1(cpu_cen | (solo_go & ~solo_ph)), .enPhi2(cpu_cenb | (solo_go & solo_ph)),
         .eRWn(eRWn), .ASn(ASn), .LDSn(LDSn), .UDSn(UDSn),
         .E(), .VMAn(), .FC0(FC0), .FC1(FC1), .FC2(FC2),
         .BGn(), .oRESETn(), .oHALTEDn(),
@@ -80,46 +153,83 @@ module wrally2_main (
         .BRn(1'b1), .BGACKn(1'b1),
 
         .IPL0n(1'b1), .IPL1n(IPL_n), .IPL2n(IPL_n),
-        .iEdb(iEdb), .oEdb(oEdb), .eab(eab)
+        .iEdb(cpu_iEdb), .oEdb(oEdb), .eab(eab),
+        .ssPark(ss_park68), .ssParkDisp(ss_parkdisp68),
+        .ssAtStart(fx_atstart), .ssAtDisp(fx_atdisp), .ssBusIdle(fx_busidle),
+        .ssUaddr(fx_uaddr),
+        .ssRegA(fx_rega), .ssRegQ(fx_regq), .ssRegWe(fx_regwe), .ssRegD(fx_regd),
+        .ssPc(fx_pc), .ssSr(fx_sr),
+        .ssMisc(fx_misc), .ssGrpDisp(fx_grpdisp), .ssClk(fx_clk),
+        .ssSrWe(fx_srwe), .ssSrD(fx_srd),
+        .ssMiscWe(fx_miscwe), .ssMiscD(fx_miscd),
+        .ssGrpWe(fx_grpwe), .ssGrpD(fx_grpd),
+        .ssClkWe(fx_clkwe), .ssClkD(fx_clkd)
     );
+    assign cpu_asn   = ASn;
+    assign cpu_vec3  = eab == 23'd3;
+    assign cpu_ipl_n = {IPL_n, IPL_n, 1'b1};
 
-    wire [23:0] addr  = {eab, 1'b0};
-    wire        uds   = ~UDSn;
-    wire        lds   = ~LDSn;
-    wire        rw_rd = eRWn;
+    // A load's restore answers the 68000's reset vectors from the state.
+    wire [15:0] vec_word = (eab[2:1] == 2'd0) ? ss_vec_sp[31:16] : (eab[2:1] == 2'd1) ? ss_vec_sp[15:0]
+                         : (eab[2:1] == 2'd2) ? ss_vec_pc[31:16] : ss_vec_pc[15:0];
+    assign cpu_iEdb = (ss_vec && eab[23:3] == 21'd0) ? vec_word : iEdb;
+
+    // The bus as the 68000 drives it, or as a save state does (word cycles,
+    // with the 68000 parked, frozen or in reset). Everything that takes the
+    // 68000's strobes, address or data takes these; a state's cycles are
+    // supervisor data, never an interrupt acknowledge.
+    wire [23:1] b_eab  = ss_bus ? ss_a   : eab;
+    wire        b_ASn  = ss_bus ? ~ss_as : ASn;
+    wire        b_UDSn = ss_bus ? ~ss_as : UDSn;
+    wire        b_LDSn = ss_bus ? ~ss_as : LDSn;
+    wire        b_eRWn = ss_bus ? ss_rw  : eRWn;
+    wire [15:0] b_oEdb = ss_bus ? ss_d   : oEdb;
+    wire [2:0]  b_fc   = ss_bus ? 3'd5   : fc;
+
+    wire [23:0] addr  = {b_eab, 1'b0};
+    wire        uds   = ~b_UDSn;
+    wire        lds   = ~b_LDSn;
+    wire        rw_rd = b_eRWn;
 
     wire cs_rom, cs_vram, cs_sound, cs_pal, cs_xram, cs_vregs, cs_in0, cs_in1, cs_in2, cs_in3,
          cs_latch, cs_wram, cs_shram;
     wrally2_addr_decode u_dec (
-        .addr(addr), .as(~ASn),
+        .addr(addr), .as(~b_ASn),
         .cs_rom(cs_rom), .cs_vram(cs_vram), .cs_sound(cs_sound), .cs_pal(cs_pal), .cs_xram(cs_xram),
         .cs_vregs(cs_vregs), .cs_in0(cs_in0), .cs_in1(cs_in1), .cs_in2(cs_in2), .cs_in3(cs_in3),
         .cs_latch(cs_latch), .cs_wram(cs_wram), .cs_shram(cs_shram)
     );
 
-    wire        latch_we = wr_ack & ~rw_rd & cs_latch;
+    wire        latch_we = wr_ack & ~rw_rd & cs_latch & ~ss_bus;
     wire [2:0]  latch_sel = addr[5:3];
     wire        adc1_bit, adc2_bit;
     wrally2_adc u_adc (
         .clk(clk), .rst(rst),
-        .latch_we(latch_we), .latch_sel(latch_sel), .latch_dat(oEdb[0]),
+        .latch_we(latch_we), .latch_sel(latch_sel), .latch_dat(b_oEdb[0]),
         .analog0(paddle0), .analog1(paddle1),
-        .adc1_bit(adc1_bit), .adc2_bit(adc2_bit)
+        .adc1_bit(adc1_bit), .adc2_bit(adc2_bit),
+        .ss_q(adc_q), .ss_ls_we(adc_ls_we), .ss_sh_we(adc_sh_we), .ss_d(aux_d)
     );
 
-    assign prog_addr = eab[19:1];
+    assign prog_addr = b_eab[19:1];
     assign prog_cs   = cs_rom & rw_rd;
     wire [15:0] rom_word = prog_data;
 
     wire bus_busy  = cs_rom & rw_rd & ~prog_data_ok;
     wire sram_wait;
     wire dtack_raw;
+    wire rom_wait = bus_busy | (sram_wait & rw_rd);
     wrally2_cpu_clk u_clk (
         .rst(rst), .clk(clk), .run(game_run),
-        .ASn(ASn), .rom_wait(bus_busy | (sram_wait & rw_rd)), .hold((sram_wait & ~rw_rd) | cpu_hold),
+        .ASn(ASn), .rom_wait(rom_wait), .hold((sram_wait & ~rw_rd) | cpu_hold),
         .cpu_cen(cpu_cen), .cpu_cenb(cpu_cenb), .tick(cpu_tick), .mid(cpu_mid),
-        .DTACKn(dtack_raw), .owed(cpu_owed), .lost(cpu_lost)
+        .DTACKn(dtack_raw), .owed(cpu_owed), .lost(cpu_lost),
+        .freeze(ss_freeze), .stop(ss_stop), .ph1_gap(ph1_gap),
+        .acc_q(acc_q), .acc_we(acc_we), .credit_we(credit_we), .ss_d(aux_d[11:0]), .ph0(ph0)
     );
+    assign ss_q     = iEdb;
+    assign ss_rdy   = ~b_ASn & ~rom_wait & ~sram_wait;
+    assign bus_idle = ~sram_req;
 
     assign DTACKn = (fc == 3'd7) ? 1'b1 : dtack_raw;
 
@@ -140,7 +250,7 @@ module wrally2_main (
     assign vmem_cs_vram = cs_vram;
     assign vmem_cs_pal  = cs_pal;
     assign vmem_we      = wr_ack & ~rw_rd & (cs_vram | cs_pal);
-    assign vmem_wdata   = oEdb;
+    assign vmem_wdata   = b_oEdb;
 
     assign sndreg_cs    = cs_sound;
     assign sndreg_we    = wr_ack & ~rw_rd & cs_sound;
@@ -166,7 +276,8 @@ module wrally2_main (
     end
 
     reg  asn_d;
-    wire wr_ack     = (~ASn) & (~asn_d);
+    wire wr_ack     = (~b_ASn) & (~asn_d);
+    assign irq_pend_q = irq_pending;
 
     reg irq_pending;
     always @(posedge clk or posedge rst) begin
@@ -176,32 +287,33 @@ module wrally2_main (
             irq_pending <= 1'b0;
             IPL_n       <= 1'b1;
         end else begin
-            asn_d <= ASn;
+            asn_d <= b_ASn;
 
             if (vblank_irq) irq_pending <= 1'b1;
             // IPL moves with phi2's clock or after it, never between phi1 and
             // phi2: where it lands against the phases decides which instruction
             // takes the IRQ, and a hold of board time (a ROM miss, the SRAM,
             // the sprite copy, the GAE1) can come between them
-            if (!cpu_mid) IPL_n <= ~irq_pending;
+            if (!cpu_mid) IPL_n <= ~irq_pending | ss_noirq;
 `ifdef VERILATOR
             if (sc_vwe) vregs[sc_vsel] <= sc_vdata;
 `endif
 
-            if (~ASn) VPAn <= (fc == 3'd7) ? 1'b0 : 1'b1;
-            else      VPAn <= 1'b1;
+            if (~b_ASn) VPAn <= (b_fc == 3'd7) ? 1'b0 : 1'b1;
+            else        VPAn <= 1'b1;
 
             if (wr_ack) begin
-                if (fc == 3'd7) begin
+                if (b_fc == 3'd7) begin
                     irq_pending <= 1'b0;
                 end else if (~rw_rd) begin
                     if (cs_vregs) begin
-                        if (uds) vregs[addr[3:1]][15:8] <= oEdb[15:8];
-                        if (lds) vregs[addr[3:1]][7:0]  <= oEdb[7:0];
+                        if (uds) vregs[addr[3:1]][15:8] <= b_oEdb[15:8];
+                        if (lds) vregs[addr[3:1]][7:0]  <= b_oEdb[7:0];
                     end
 
                 end
             end
+            if (irq_pend_we) irq_pending <= aux_d[0];
         end
     end
 
@@ -210,7 +322,7 @@ module wrally2_main (
     // cycle makes two. The CPU is not clocked meanwhile, as for a ROM miss;
     // a read's DTACK waits for the data, a write's does not.
     wire        cs_sram   = cs_wram | cs_xram;
-    wire        sram_need = cs_sram & ~ASn & (uds | lds);
+    wire        sram_need = cs_sram & ~b_ASn & (uds | lds);
     reg         sram_done;
     reg  [15:0] sram_q;
     assign      sram_wait = sram_need & ~sram_done;
@@ -218,12 +330,12 @@ module wrally2_main (
         if (rst) begin
             sram_req <= 1'b0; sram_done <= 1'b0;
         end else begin
-            if (ASn || !(uds || lds)) sram_done <= 1'b0;
+            if (b_ASn || !(uds || lds)) sram_done <= 1'b0;
             if (!sram_req && sram_wait) begin
                 sram_req  <= 1'b1;
                 sram_we   <= ~rw_rd;
                 sram_addr <= cs_wram ? {3'b000, addr[14:1]} : {5'b00100, addr[12:1]};
-                sram_din  <= oEdb;
+                sram_din  <= b_oEdb;
                 sram_be   <= {uds, lds};
             end
             if (sram_req && sram_ack) begin
@@ -234,15 +346,21 @@ module wrally2_main (
         end
     end
 
-    wire        mcu_xrd, mcu_xwr; wire [15:0] mcu_xaddr; wire [7:0] mcu_xdout; wire [7:0] mcu_xdin;
+    wire        mcu_xrd, mcu_xwr, mcu_xwr_core; wire [15:0] mcu_xaddr; wire [7:0] mcu_xdout; wire [7:0] mcu_xdin;
     wire [15:0] mcu_rom_addr; wire mcu_rom_en;
-    reg  [7:0]  mcurom_q;
+    wire [7:0]  mcurom_q;
     wrally2_mcu u_mcu (
         .clk(clk), .rst(rst), .cen(mcu_cen),
         .rom_addr(mcu_rom_addr), .rom_en(mcu_rom_en), .rom_byte(mcurom_q),
-        .xdata_rd(mcu_xrd), .xdata_wr(mcu_xwr), .xdata_addr(mcu_xaddr),
-        .xdata_dout(mcu_xdout), .xdata_din(mcu_xdin)
+        .xdata_rd(mcu_xrd), .xdata_wr(mcu_xwr_core), .xdata_addr(mcu_xaddr),
+        .xdata_dout(mcu_xdout), .xdata_din(mcu_xdin),
+        .ss_sh(ss_sh), .ss_si(ss_si), .ss_so(ss_so),
+        .ss_ir(ss_ir), .ss_ir_a(ss_ir_a), .ss_ir_we(ss_ir_we), .ss_ir_d(ss_ir_d), .ss_ir_q(ss_ir_q),
+        .ir_q(ir_q), .ss_iq_we(ss_iq_we)
     );
+    // Frozen, the DS5002's MOVX strobes stand as they are (a write in hand
+    // repeats, idempotent) or move with its chain: they write nothing then.
+    assign      mcu_xwr = mcu_xwr_core & ~ss_freeze;
 
     wire        mcu_sh    = mcu_xaddr[15];
     wire [13:0] mcu_shidx = mcu_xaddr[14:1];
@@ -251,17 +369,18 @@ module wrally2_main (
     wire [13:0] shidx = addr[14:1];
     wire        sw_hi = wr_ack & ~rw_rd & cs_shram & uds;
     wire        sw_lo = wr_ack & ~rw_rd & cs_shram & lds;
+    wire [7:0]  b_hi  = b_oEdb[15:8], b_lo = b_oEdb[7:0];
     wire        mcu_sh_wr_hi = mcu_xwr & mcu_sh & ~mcu_xaddr[0];
     wire        mcu_sh_wr_lo = mcu_xwr & mcu_sh &  mcu_xaddr[0];
     wire [7:0]  shram_hi_q, shram_lo_q;
     wire [7:0]  shram_mcu_hi_q, shram_mcu_lo_q;
     wire [15:0] shram_q = {shram_hi_q, shram_lo_q};
     jtframe_dual_ram #(.AW(14),.DW(8)) u_shram_hi (
-        .clk0(clk), .data0(oEdb[15:8]), .addr0(shidx),     .we0(sw_hi),        .q0(shram_hi_q),
+        .clk0(clk), .data0(b_hi),       .addr0(shidx),     .we0(sw_hi),        .q0(shram_hi_q),
         .clk1(clk), .data1(mcu_xdout),  .addr1(mcu_shidx), .we1(mcu_sh_wr_hi), .q1(shram_mcu_hi_q)
     );
     jtframe_dual_ram #(.AW(14),.DW(8)) u_shram_lo (
-        .clk0(clk), .data0(oEdb[7:0]),  .addr0(shidx),     .we0(sw_lo),        .q0(shram_lo_q),
+        .clk0(clk), .data0(b_lo),       .addr0(shidx),     .we0(sw_lo),        .q0(shram_lo_q),
         .clk1(clk), .data1(mcu_xdout),  .addr1(mcu_shidx), .we1(mcu_sh_wr_lo), .q1(shram_mcu_lo_q)
     );
 
@@ -270,15 +389,27 @@ module wrally2_main (
     // side, and the loader's while both CPUs are in reset; port B the
     // program fetch (jt8051 reads it on cen only).
     (* ramstyle = "no_rw_check" *) reg [7:0] dsram [0:32767];
-    wire [14:0] dsa_addr = scr_dl_we ? scr_dl_addr : mcu_xaddr[14:0];
-    wire        dsa_we   = scr_dl_we | (mcu_xwr & mcu_scr);
-    wire [7:0]  dsa_d    = scr_dl_we ? scr_dl_data : mcu_xdout;
+    // A save state's byte goes in the same way (ss_ds), the DS5002 frozen.
+    wire [14:0] dsa_addr = scr_dl_we ? scr_dl_addr : ss_ds ? ss_ds_a : mcu_xaddr[14:0];
+    wire        dsa_we   = scr_dl_we | (ss_ds ? ss_ds_we : mcu_xwr & mcu_scr);
+    wire [7:0]  dsa_d    = scr_dl_we ? scr_dl_data : ss_ds ? ss_ds_d : mcu_xdout;
     reg  [7:0]  scratch_q;
     always @(posedge clk) begin
         if (dsa_we) dsram[dsa_addr] <= dsa_d;
         scratch_q <= dsram[dsa_addr];
     end
-    always @(posedge clk) if (mcu_rom_en) mcurom_q <= dsram[mcu_rom_addr[14:0]];
+    assign ss_ds_q = scratch_q;
+    // The program byte, read on cen only: a board word of the state. The
+    // state's byte stands beside the RAM's own output register, not in it,
+    // or Quartus copies the RAM.
+    reg  [7:0]  rom_ram_q, rom_ss_q;
+    reg         rom_ss = 1'b0;
+    always @(posedge clk) if (mcu_rom_en) rom_ram_q <= dsram[mcu_rom_addr[14:0]];
+    always @(posedge clk)
+        if (mcu_rom_en)   rom_ss <= 1'b0;
+        else if (mrom_we) begin rom_ss <= 1'b1; rom_ss_q <= aux_d[15:8]; end
+    assign mcurom_q = rom_ss ? rom_ss_q : rom_ram_q;
+    assign mrom_q = mcurom_q;
     wire [14:0] mcurom_addr = mcu_rom_addr[14:0];
 
     assign mcu_xdin = mcu_scr ? scratch_q :

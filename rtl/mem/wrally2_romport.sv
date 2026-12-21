@@ -30,6 +30,7 @@ module wrally2_romport #(
 )(
     input  wire          clk,
     input  wire          rst,       // forgets the lines (held until the ROM is loaded)
+    input  wire          inval,     // forgets them now (a save state's let-go)
 
     input  wire          cs,
     input  wire [AW:1]   line,      // word address of the wanted line, addr[2:1] == 0
@@ -87,6 +88,11 @@ always @(posedge clk) begin
             for (int i = 0; i < LINES; i++)
                 if (LW'(i) == touch_i)            age[i] <= '0;
                 else if (age[i] < age[touch_i])   age[i] <= age[i] + 1'b1;
+        if (inval)
+            for (int i = 0; i < LINES; i++) begin
+                valid[i] <= 1'b0;
+                age[i]   <= LW'(i);
+            end
     end
 end
 

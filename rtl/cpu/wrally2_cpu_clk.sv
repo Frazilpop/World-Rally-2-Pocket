@@ -41,23 +41,42 @@ module wrally2_cpu_clk (
     output wire mid,            // between a phi1 and its phi2
     output wire DTACKn,
     output wire [11:0] owed,    // board time behind wall time, in ticks
-    output reg  lost            // a clock dropped with the credit full
+    output reg  lost,           // a clock dropped with the credit full
+
+    // Save states (wrally2_state). freeze stops board time as a pause does,
+    // at once (a load's restore clocks the 68000 alone, in wrally2_main).
+    // ph1_gap says no enable lands in this clock and the next due is a phi1;
+    // stop, on such a clock, holds that phi1 back, so a freeze taken there
+    // leaves a phi2 last and a phi1 next with no enable lost to a parked
+    // 68000. The credit and the divider's phase are read and written; ph is
+    // set to phi1 by ph0.
+    input  wire freeze,
+    input  wire stop,
+    output wire ph1_gap,
+    output wire [5:0] acc_q,
+    input  wire acc_we,
+    input  wire credit_we,
+    input  wire [11:0] ss_d,
+    input  wire ph0
 );
 
 reg  [5:0]  acc;
 reg  [11:0] credit;
 reg         ph;                 // 0: phi1 next, 1: phi2 next
-wire        gain = run && (acc >= 6'd35);
+wire        runb = run && !freeze;
+wire        gain = runb && (acc >= 6'd35);
 // Enables are registered: one may still land in the clock after AS falls,
 // which is S3, two phases before the 68000 samples DTACK.
-wire        go   = run && !rom_wait && !hold;
+wire        go   = runb && !rom_wait && !hold && !stop;
+assign ph1_gap  = !ph && !cpu_cenb;
+assign acc_q    = acc;
 
 always @(posedge clk) begin
     if (rst) begin
         acc <= 6'd0; credit <= 12'd0; ph <= 1'b0;
         cpu_cen <= 1'b0; cpu_cenb <= 1'b0; tick <= 1'b0; lost <= 1'b0;
     end else begin
-        if (run) acc <= gain ? acc + 6'd13 - 6'd48 : acc + 6'd13;
+        if (runb) acc <= gain ? acc + 6'd13 - 6'd48 : acc + 6'd13;
         cpu_cen <= 1'b0; cpu_cenb <= 1'b0; tick <= 1'b0; lost <= 1'b0;
         if (go && !ph && (credit != 12'd0 || gain)) begin
             cpu_cen <= 1'b1; tick <= 1'b1; ph <= 1'b1;
@@ -67,6 +86,9 @@ always @(posedge clk) begin
             else lost <= gain;
             if (go && ph) begin cpu_cenb <= 1'b1; ph <= 1'b0; end
         end
+        if (acc_we)    acc    <= ss_d[5:0];
+        if (credit_we) credit <= ss_d;
+        if (ph0)       ph     <= 1'b0;
     end
 end
 
