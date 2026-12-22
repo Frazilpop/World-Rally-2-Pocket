@@ -12,7 +12,13 @@
 #       <last> (1800): its pictures, samples and 68000 accesses must be the
 #       first's. Then every file is loaded into a board that has only run its
 #       start-up, read back (the same file), let go, and held to the run that
-#       never saved for <frames> (300).
+#       never saved for <frames> (300). The board clocks lost must be the
+#       first's too, frame for frame, and each save must freeze within LATE=
+#       frames (1) of the one it was asked in (a wait loop can hold no clean
+#       point: then it comes with the next IRQ 6; the power-on test holds
+#       none for longer, and the board gives up at 120). SPREAD=<lines> asks each time that many lines further
+#       round the frame (they come with IRQ 6 otherwise). <every> is 3 or more: the
+#       pictures are numbered by the whole ones between saves.
 #   tools/pocket/state_test.sh refuse <set> <another set>
 #       Files of the other set (through the board's window and through the
 #       bridge), of this one with another ROM sum, size or version, and of
@@ -27,7 +33,8 @@
 #
 # Frames count IRQ 6. INPUTS= the input plan (build/sim/race.txt: the coin
 # at 600, the race from about 1400), OUT= where the runs go
-# (build/sim/states), OBJ= the harness (build/obj_st), JOBS= runs at a time (2).
+# (build/sim/states), EXTRA= more of the harness's options for every run
+# ("--dsw dcff" is Test Mode), OBJ= the harness (build/obj_st), JOBS= runs at a time (2).
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 BIN="${OBJ:-build/obj_st}/tb_wrally2"; OUT="${OUT:-build/sim/states}"
@@ -38,7 +45,7 @@ fails=0
 game() { local i; for i in "${!SETS[@]}"; do [ "${SETS[$i]}" = "$1" ] && echo "$i" && return; done; echo "no set $1" >&2; exit 2; }
 run() { # dir set frames [args]: one run, its log in dir/log
     local d=$1 s=$2 n=$3; shift 3; mkdir -p "$d"
-    "$BIN" "build/pocket/$s.rom" "$n" "$d" --game "$(game "$s")" --crc --inputs "$INPUTS" "$@" 2>&1 |
+    "$BIN" "build/pocket/$s.rom" "$n" "$d" --game "$(game "$s")" --crc --inputs "$INPUTS" ${EXTRA:-} "$@" 2>&1 |
         grep -v '^frame ' > "$d/log"
 }
 slot() { while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do sleep 0.5; done; }
@@ -57,13 +64,22 @@ cmd=${1:-}; shift || true
 case "$cmd" in
 set)
     s=$1; first=${2:-400}; every=${3:-90}; last=${4:-1800}; n=${5:-300}
+    [ "$every" -ge 3 ] || { echo "state_test.sh: every 3 frames or more" >&2; exit 2; }
     d=$OUT/$s; rm -rf "$d"; mkdir -p "$d"
     run "$d/ref" "$s" $((last + n + 20)) & slot
-    run "$d/sav" "$s" $((last + 5)) --state-save "$first" "$PWD/$d/s" --save-every "$every" &
+    run "$d/sav" "$s" $((last + 5)) --state-save "$first" "$PWD/$d/s" --save-every "$every" ${SPREAD:+--save-spread "$SPREAD"} &
     wait
     files=("$d"/s_*.sta); i=0
     # (each save leaves out the one picture its freeze touched)
     same "$s saving against never saving" "$d/ref" "$d/sav" --whole --min $((last - 5 - ${#files[@]}))
+    t=$(awk -F, 'FNR == 1 { next } FNR == NR { r[$1] = $11; next }
+        { n++; a += r[$1]; b += $11; if (r[$1] != $11) { d++; if (d == 1) f = $1 } }
+        END { printf "%d frames, %d lost never saving, %d saving", n, a, b; if (d) printf ", %d frames differ, the first %d", d, f; exit !(n && !d) }' \
+        "$d/ref/stats.csv" "$d/sav/stats.csv"); ok $? "$s board clocks lost: $t"
+    t=$(sed -n 's/.*asked in \([0-9]*\) at line \([0-9]*\), at \([0-9]*\) \([0-9]*\) clocks on.*/\1 \2 \3 \4/p' "$d/sav/log" |
+        awk -v late="${LATE:-1}" '{ n++; w = $3 - $1; if (w > 0) l++; if (w > w1) w1 = w; if (w > late) v++; if ($4 > m) { m = $4; q = $2 } }
+        END { printf "%d saves, %d after its frame, the longest %d frames on, %d clocks to the freeze at most (asked at line %d)", n, l, w1, m, q; exit !(n && !v) }')
+    ok $? "$s each save froze within ${LATE:-1} of its frame: $t"
     for f in "${files[@]}"; do
         slot; b=$(basename "$f" .sta)
         run "$d/$b" "$s" 100000 --state-load "$PWD/$f" --load-at 4 --resave "$PWD/$d/$b.again" --after "$n" &
@@ -113,6 +129,6 @@ pocket)
     sameafter "$d/win" "$d/lwin"; ok $? "saved beside loaded: every picture and every clock of sound"
     samefile "$d/br.sta" "$d/br.again"; ok $? "loaded through the bridge and read back"
     for k in lwin l wake l150; do same "loaded ($k) against never saving" "$d/ref" "$d/$k" --min $((n - 5)); done ;;
-*)  sed -n '3,30p' "$0"; exit 2 ;;
+*)  sed -n '3,37p' "$0"; exit 2 ;;
 esac
 echo; [ $fails = 0 ] && echo "ALL PASS" || { echo "$fails FAILED"; exit 1; }

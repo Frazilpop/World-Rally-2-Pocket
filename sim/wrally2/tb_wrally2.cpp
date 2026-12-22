@@ -62,6 +62,9 @@
 //   --save-every N       (with --state-save) and again N frames after each
 //                        let-go, each into FILE_<frame>.sta, the run going
 //                        on to its frame count
+//   --save-spread L      (with --state-save) each ask waits for a line of its
+//                        frame, L further round each time (0 at the first),
+//                        rather than coming with IRQ 6 every time
 //   --state-load FILE    writes FILE into the board at frame --load-at (20)
 //   --resave FILE        (with --state-load) reads the state back before the
 //                        let-go
@@ -105,6 +108,7 @@
 
 static const int NP = 4;
 static const int SDR_AW = 25;
+static const int VLINES = 264;       // wrally2_video_timing's VTOTAL
 
 
 template <typename W>
@@ -153,6 +157,7 @@ int main(int argc, char** argv) {
     long long release = 0;
     int game = 2;
     int save_frame = -1, load_frame = 20, after_frames = 300, p_period = 75, save_every = 0;
+    int save_spread = 0, save_k = 0;      // --save-spread, the asks made
     std::string save_path, load_path, resave_path;
     bool pocket = false, p_reset = false, crc_all = false;
     for (int i = 4; i < argc; i++) {
@@ -180,6 +185,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--pocket"))                       pocket = true;
         else if (!strcmp(argv[i], "--crc"))                          crc_all = true;
         else if (!strcmp(argv[i], "--save-every") && i + 1 < argc)  save_every = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--save-spread") && i + 1 < argc) save_spread = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--pocket-reset"))                 p_reset = true;
         else if (!strcmp(argv[i], "--pocket-period") && i + 1 < argc) p_period = atoi(argv[++i]);
         else {
@@ -542,6 +548,8 @@ int main(int argc, char** argv) {
     }
     int st_vframes = -1;          // video frames since a save was asked or a load began
     unsigned frz_mcu_pc = 0;
+    int ask_frame = 0, ask_line = 0;
+    unsigned long long ask_cyc = 0, frz_cyc = 0;
     auto write_state = [&](const std::string& path) {
         FILE* f = fopen(path.c_str(), "wb");
         if (!f) { perror(path.c_str()); exit(1); }
@@ -550,9 +558,10 @@ int main(int argc, char** argv) {
         unsigned pc = (unsigned)sbuf[0xA2] << 16 | sbuf[0xA3];
         int act = __builtin_popcount(sbuf[0x30] & 0x7f);
         fprintf(stderr, "state: %s: froze in video frame %u, line %u, dot %u, PC %06x%s, DS5002 at %04x, "
-                        "GAE1 channels playing %d\n",
+                        "GAE1 channels playing %d, asked in %d at line %d, at %d %llu clocks on\n",
                 path.c_str(), (unsigned)sbuf[0x0f] | (unsigned)sbuf[0x0e] << 16, sbuf[0x20], sbuf[0x21], pc,
-                sbuf[0xA8] ? " (STOP)" : "", frz_mcu_pc, act);
+                sbuf[0xA8] ? " (STOP)" : "", frz_mcu_pc, act,
+                ask_frame, ask_line, frame, frz_cyc - ask_cyc);
     };
     auto let_go = [&]() {
         if (!save_every) {
@@ -699,15 +708,20 @@ int main(int argc, char** argv) {
         if (!br) { t->ss_save = 0; t->ss_go = 0; t->ss_rd = 0; t->ss_wr = 0; }
         if (!br) switch (wst) {
         case W_IDLE:
-            if (!save_path.empty() && frame >= save_frame) { wst = W_ASK; reading_resave = false; }
+            if (!save_path.empty() && frame >= save_frame &&
+                (!save_spread || (int)R.wrally2_board__DOT__u_video__DOT__u_timing__DOT__vcnt ==
+                                 save_k * save_spread % VLINES)) { wst = W_ASK; reading_resave = false; }
             else if (!load_path.empty() && frame >= load_frame) { wst = W_WRITE; wk = 0; wc = 0; }
             break;
         case W_ASK:
-            t->ss_save = 1; wc = 0; wst = W_ASKWAIT; break;
+            t->ss_save = 1; wc = 0; wst = W_ASKWAIT;
+            ask_frame = frame; ask_line = (int)R.wrally2_board__DOT__u_video__DOT__u_timing__DOT__vcnt;
+            ask_cyc = cyc; save_k++;
+            break;
         case W_ASKWAIT:
             if (++wc < 12) break;
             if (t->ss_status == 3) { fprintf(stderr, "state: the save found no point (error)\n"); return 1; }
-            if (t->ss_status == 2) { frz_mcu_pc = R.wrally2_board__DOT__dbg_x_pc; wst = W_READ; wk = 0; wc = 0; }
+            if (t->ss_status == 2) { frz_mcu_pc = R.wrally2_board__DOT__dbg_x_pc; frz_cyc = cyc; wst = W_READ; wk = 0; wc = 0; }
             break;
         case W_READ:
             if (wc == 0) {
