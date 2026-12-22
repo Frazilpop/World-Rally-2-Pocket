@@ -184,6 +184,33 @@ what the Pocket plays. MAME's WAV isn't in step with emulated time sample for
 sample, so `match_audio.py` scores each second at the lag where the two agree
 best: the correlation and both levels.
 
+### Save states
+
+```sh
+PIX=jlrh OBJ=build/obj_st sim/wrally2/build.sh      # the harness on the Pocket's frame
+tools/pocket/state_test.sh set wrally2b             # saves every 90 frames, each loaded
+tools/pocket/state_test.sh refuse wrally2b wrally2  # wrong files refused
+tools/pocket/state_test.sh pocket wrally2b 1500     # through the Pocket's bridge
+```
+
+The harness saves and loads through the board's state window
+(`--state-save`, `--state-load`), or through `pocket_state.sv` as the
+Pocket's bridge drives it (`--pocket`). It has to be built on the Pocket's
+frame (`PIX=jlrh`): a state lets go at the very raster clock it froze on, and
+the MAME frame's pixel divider never comes back round to it. With `--crc`
+it writes a CRC of every picture and, for every IRQ 6, of the GAE1's samples
+and the 68000's accesses. `state_compare.py` sets two runs side by side.
+
+`state_test.sh set` holds a run that saves (from frame 400 to 1800 on the
+race's inputs) to one that never saves, then loads every file into a fresh
+board, reads it straight back and holds it to the run that never saved for
+300 frames. `refuse` sends another set's file and damaged ones, which must
+each be refused with the game running on as if nothing had been sent.
+`pocket` checks the bridge's file is the window's and loads it as the Pocket
+does, with a wake among them. The 68000's and the DS5002's state comes out
+of fx68k and jt8051 through the patches in `tools/patches/`, which
+`tools/bootstrap.sh` applies.
+
 ## Made at build time
 
 - `tools/gen_volume_table.py` writes `build/gen/volume_table.mem`, the GAE1's

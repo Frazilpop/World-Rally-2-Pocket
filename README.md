@@ -67,10 +67,15 @@ four options:
 - **Reset Game**
 - **Diagnostic overlay** – probably best to ignore this
 
+## Memories and Sleep
+
+The core supports **Memories** (save states) and **Sleep**. Save a Memory
+from the Pocket's menu or with a quick save, and load it to carry on from that
+exact moment.
+
 ## Technical details
 
 - The core recreates Gaelco's World Rally 2 board in hardware logic – the 68000, the DS5002FP security processor running the game's own code, and the GAE1 video and sound chip – built on [jlrh's World Rally 2 MiSTer core](https://github.com/jlrh/gaelco-fpga), with jotego's jt8051 as the DS5002FP and a Pocket shell.
-- It's been checked against MAME in simulation – over 1.6 million moves of the game's main processor identical from power-on, and race scenes drawn pixel for pixel. The sound is the output the game uses with one screen, which MAME plays on its left speaker, turned down to sit at the same level as Great 1000 Miles Rally.
 - To build it yourself: `tools/bootstrap.sh`, then `sh pocket/build.sh` (Quartus Prime Lite 21.1 in Docker, about ten minutes; Go is needed for the DS5002FP's microcode). The finished SD card layout can be found in `pocket/dist/`.
 
 ## Credits and licence

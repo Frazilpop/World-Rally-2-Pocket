@@ -23,15 +23,21 @@ CPU in the bitstream, and `jtframe_dual_ram.v`, `jtframe_ram.v` and
 `jtframe_ram_rst.v` hold the board's shared RAM and the 8051's internal RAM.
 jt8051's microcode is `ucode/8051.yaml`, which `tools/gen_jt8051.sh` expands
 with jtframe's own `ucode` tool (Go, built from the clone) into
-`build/gen/jt8051/` at build time; nothing it makes is committed. The
-or-later clause is in each file's header – re-read it after every
-`bootstrap.sh --update`.
+`build/gen/jt8051/` at build time; nothing it makes is committed. One
+local patch, applied by the bootstrap: `tools/patches/jtcores-jt8051-state.patch`,
+a scan chain through the CPU's registers, timers and serial port, for save
+states; it is under jt8051's licence. The or-later clause is in each file's
+header – re-read it after every `bootstrap.sh --update`.
 
 ### fx68k – GPL-3.0-or-later
 `deps.lock` pins `jtfpga/fx68k`, which is ijor's code repackaged for jtframe:
-`hdl/` is the synthesis code, and the simulation takes its
-`hdl/verilator/` variant, which Verilator can compile. The or-later terms
-are in its `fx68k.txt`. The bootstrap symlinks `microrom.mem` and
+`hdl/` is the synthesis code. One local patch, `tools/patches/fx68k-state.patch`
+(from World Rally's core, with the interrupt inputs' samples added), is applied
+by the bootstrap: ports for save states, which stop the 68000 at an instruction
+boundary and read and load its registers. It is under fx68k's licence.
+Synthesis and simulation both take the patched `hdl/`; the simulation compiles
+a copy with the nanocode struct packed, which Verilator needs. The or-later
+terms are in its `fx68k.txt`. The bootstrap symlinks `microrom.mem` and
 `nanorom.mem` into the repo root, where fx68k loads them from.
 
 ### analogue-pocket-utils – MIT
@@ -59,12 +65,15 @@ check each file's header before taking anything else.
 The World Rally 2 MiSTer core this is built on, imported from
 `cores/wrally2/hdl` at `85fe58b`. The files carry no headers; the
 repository is GPLv3 (its `LICENSE` and README). Unchanged:
-`rtl/cpu/wrally2_addr_decode.v`, `rtl/io/wrally2_inputs.v`,
-`rtl/video/wrally2_video_timing.v` and `rtl/mcu/mc8051_regen.v`. Changed for
-this core, between 18 and 20 Oct 2026 (the git history has each change):
+`rtl/cpu/wrally2_addr_decode.v`, `rtl/video/wrally2_video_timing.v` and
+`rtl/mcu/mc8051_regen.v`. Changed for this core, since 18 Oct 2026 (the git
+history has each change), with ports for save states added in December to all
+but the GAE1's own video files:
 
 - `rtl/cpu/wrally2_main.v` – the 68000 on board time, its program from an
   SDRAM line port, the work RAM in the Pocket's SRAM, IRQ 6 kept on vblank;
+- `rtl/io/wrally2_inputs.v` – the gears held while the board is frozen for a
+  save state, and read and loaded with it;
 - `rtl/io/wrally2_adc.v` – the wheel's reading loaded at reset, as MAME's
   latch does;
 - `rtl/mcu/wrally2_mcu.v` – jt8051 as the DS5002FP (`WR2_JT8051`), mc8051
